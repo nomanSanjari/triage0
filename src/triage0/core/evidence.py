@@ -66,7 +66,12 @@ class MissingEvidence(StrEnum):
     snippet is not at this version, and history may show where it moved.
     """
 
+    # Set by a checker: the symbol isn't at this version; history not yet searched.
     SYMBOL_ABSENT = "SYMBOL_ABSENT"
+    # Set by the code investigator: it existed earlier and history shows the
+    # commit where it disappeared (renamed or deleted; git can't tell which
+    # without the new name). Still CANT_CHECK: the report may describe older code.
+    SYMBOL_REMOVED = "SYMBOL_REMOVED"
     FILE_ABSENT = "FILE_ABSENT"
     LINE_OUT_OF_RANGE = "LINE_OUT_OF_RANGE"
     CONTENT_DIFFERS = "CONTENT_DIFFERS"
