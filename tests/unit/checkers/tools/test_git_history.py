@@ -13,6 +13,7 @@ from triage0.checkers.tools.git_history import (
     last_change,
     line_history,
     parents,
+    path_changes_after,
     path_in_tree,
     symbol_changes_after,
     symbol_in_tree,
@@ -49,6 +50,14 @@ def test_symbol_changes_after_lists_released_commits_only(repo: Repo) -> None:
     assert symbol_changes_after(repo.path, repo.added, "old_name") == (repo.renamed,)
     assert symbol_changes_after(repo.path, repo.renamed, "old_name") == ()  # nothing after
     assert symbol_changes_after(repo.path, repo.added, "never_existed") == ()
+
+
+def test_path_changes_after_lists_released_commits_only(repo: Repo) -> None:
+    assert path_changes_after(repo.path, repo.added, "lib/a.c") == ()
+    run_git(["tag", "v1", repo.renamed], repo=repo.path)
+    assert path_changes_after(repo.path, repo.added, "lib/a.c") == (repo.renamed,)
+    assert path_changes_after(repo.path, repo.renamed, "lib/a.c") == ()
+    assert path_changes_after(repo.path, repo.added, "lib/missing.c") == ()
 
 
 def test_path_in_tree_counts_files_only(repo: Repo) -> None:
@@ -111,6 +120,8 @@ def test_bad_path_never_reaches_git(no_git: None, path: str) -> None:
         line_history(Path("."), SHA, path, 1, 2)
     with pytest.raises(ValueError, match="safe repository path"):
         blame_lines(Path("."), SHA, path, 1, 2)
+    with pytest.raises(ValueError, match="safe repository path"):
+        path_changes_after(Path("."), SHA, path)
 
 
 @pytest.mark.parametrize("commit", ["HEAD", "--all", "main", "abc123", SHA.replace("0", "A")])
@@ -125,6 +136,8 @@ def test_anything_but_a_full_commit_id_never_reaches_git(no_git: None, commit: s
         tree_hash(Path("."), commit)
     with pytest.raises(ValueError, match="full commit id"):
         symbol_changes_after(Path("."), commit, "x")
+    with pytest.raises(ValueError, match="full commit id"):
+        path_changes_after(Path("."), commit, "a.c")
 
 
 @pytest.mark.parametrize("start, end", [(0, 1), (5, 4), (1, 201)])

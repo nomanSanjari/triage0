@@ -33,6 +33,7 @@ __all__ = [
     "last_change_argv",
     "line_history",
     "parents",
+    "path_changes_after",
     "path_in_tree",
     "symbol_changes_after",
     "symbol_in_tree",
@@ -167,6 +168,39 @@ def symbol_changes_after(repo: Path, commit: str, symbol: str) -> tuple[str, ...
 
     output = run_git(
         list(symbol_changes_after_argv(symbol, commit)),
+        repo=repo,
+        timeout=HISTORY_TIMEOUT_SECONDS,
+    ).stdout
+    return tuple(output.split())
+
+
+def path_changes_after_argv(path: str, commit: str) -> tuple[str, ...]:
+    """The git arguments ``path_changes_after`` runs (see ``last_change_argv``)."""
+
+    return (
+        "log",
+        "--format=%H",
+        f"--max-count={MAX_COMMITS}",
+        "--tags",
+        "--not",
+        _check_commit(commit),
+        "--",
+        _check_path(path),
+    )
+
+
+def path_changes_after(repo: Path, commit: str, path: str) -> tuple[str, ...]:
+    """Released commits after ``commit`` that changed ``path``, newest first.
+
+    Same rules as ``symbol_changes_after``: released means reachable from a
+    tag, ``commit`` is a full id, empty means "nothing released touched this
+    path", and the ``MAX_COMMITS`` cap drops the oldest. Renames are not
+    followed (``--follow`` takes one path and is slow), so a file moved after
+    the reported version shows only the commit that moved it away.
+    """
+
+    output = run_git(
+        list(path_changes_after_argv(path, commit)),
         repo=repo,
         timeout=HISTORY_TIMEOUT_SECONDS,
     ).stdout
