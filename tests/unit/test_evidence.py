@@ -331,3 +331,19 @@ def test_history_note_keeps_only_full_commit_ids(commit: str) -> None:
             commits=("b" * 40, commit),
             argv=("git", "log"),
         )
+
+
+@pytest.mark.parametrize(
+    "kind, advisory_id",
+    [
+        (HistoryKind.COVERED_BY_ADVISORY, None),
+        (HistoryKind.CHANGED_AFTER_VERSION, "CVE-2023-27538"),
+        (HistoryKind.COVERED_BY_ADVISORY, "see https://evil.example"),
+        (HistoryKind.COVERED_BY_ADVISORY, "CURL-CVE-2023-27538"),
+    ],
+)
+def test_advisory_id_is_a_cve_id_on_advisory_notes_only(
+    kind: HistoryKind, advisory_id: str | None
+) -> None:
+    with pytest.raises(ValidationError, match="advisory_id"):
+        HistoryNote(kind=kind, commits=("b" * 40,), argv=("git", "log"), advisory_id=advisory_id)
