@@ -26,6 +26,7 @@ from triage0.checkers.tools.git_tools import run_git
 
 __all__ = [
     "HISTORY_TIMEOUT_SECONDS",
+    "MAX_COMMITS",
     "MAX_RANGE_LINES",
     "blame_lines",
     "last_change",
@@ -33,6 +34,7 @@ __all__ = [
     "line_history",
     "parents",
     "path_in_tree",
+    "symbol_changes_after",
     "symbol_in_tree",
     "tree_hash",
 ]
@@ -132,6 +134,43 @@ def last_change(repo: Path, symbol: str, commit: str | None = None) -> str | Non
         timeout=HISTORY_TIMEOUT_SECONDS,
     ).stdout.strip()
     return output or None
+
+
+def symbol_changes_after_argv(symbol: str, commit: str) -> tuple[str, ...]:
+    """The git arguments ``symbol_changes_after`` runs (see ``last_change_argv``)."""
+
+    return (
+        "log",
+        f"-S{_check_symbol(symbol)}",
+        "--format=%H",
+        f"--max-count={MAX_COMMITS}",
+        "--tags",
+        "--not",
+        _check_commit(commit),
+    )
+
+
+def symbol_changes_after(repo: Path, commit: str, symbol: str) -> tuple[str, ...]:
+    """Released commits after ``commit`` that added or removed ``symbol``, newest first.
+
+    "Released" means reachable from a tag: the cache only refreshes tags after
+    its first clone, so ``HEAD`` can be stale, and a fix that shipped in a
+    later release is still reachable from that release's tag. ``commit`` must
+    be a full commit id (resolve the reported tag first), never a tag name.
+
+    An empty result means no released commit touched the name; it does not
+    mean the code never changed. Two limits a caller must not hide:
+    ``-S`` is a plain text match, so a hit says "this text changed here", not
+    "this was the fix"; and the ``MAX_COMMITS`` cap keeps the *newest*
+    commits, so the ones closest to the reported version can be dropped.
+    """
+
+    output = run_git(
+        list(symbol_changes_after_argv(symbol, commit)),
+        repo=repo,
+        timeout=HISTORY_TIMEOUT_SECONDS,
+    ).stdout
+    return tuple(output.split())
 
 
 def path_in_tree(repo: Path, commit: str, path: str) -> bool:

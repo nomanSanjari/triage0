@@ -14,6 +14,7 @@ from triage0.checkers.tools.git_history import (
     line_history,
     parents,
     path_in_tree,
+    symbol_changes_after,
     symbol_in_tree,
     tree_hash,
 )
@@ -39,6 +40,15 @@ def test_last_change_stops_at_the_given_commit_and_knows_never_existed(repo: Rep
     assert last_change(repo.path, "new_name", repo.renamed) == repo.renamed
     assert last_change(repo.path, "never_existed") is None
     assert last_change(repo.path, "never_existed", repo.renamed) is None
+
+
+def test_symbol_changes_after_lists_released_commits_only(repo: Repo) -> None:
+    # Untagged history doesn't count as released.
+    assert symbol_changes_after(repo.path, repo.added, "old_name") == ()
+    run_git(["tag", "v1", repo.renamed], repo=repo.path)
+    assert symbol_changes_after(repo.path, repo.added, "old_name") == (repo.renamed,)
+    assert symbol_changes_after(repo.path, repo.renamed, "old_name") == ()  # nothing after
+    assert symbol_changes_after(repo.path, repo.added, "never_existed") == ()
 
 
 def test_path_in_tree_counts_files_only(repo: Repo) -> None:
@@ -89,6 +99,8 @@ def test_bad_symbol_never_reaches_git(no_git: None, symbol: str) -> None:
         symbol_in_tree(Path("."), SHA, symbol)
     with pytest.raises(ValueError, match="C identifier"):
         last_change(Path("."), symbol)
+    with pytest.raises(ValueError, match="C identifier"):
+        symbol_changes_after(Path("."), SHA, symbol)
 
 
 @pytest.mark.parametrize("path", ["", "../x", "a/../b", "/etc/passwd", "-lib", "a\nb"])
@@ -111,6 +123,8 @@ def test_anything_but_a_full_commit_id_never_reaches_git(no_git: None, commit: s
         path_in_tree(Path("."), commit, "a.c")
     with pytest.raises(ValueError, match="full commit id"):
         tree_hash(Path("."), commit)
+    with pytest.raises(ValueError, match="full commit id"):
+        symbol_changes_after(Path("."), commit, "x")
 
 
 @pytest.mark.parametrize("start, end", [(0, 1), (5, 4), (1, 201)])
