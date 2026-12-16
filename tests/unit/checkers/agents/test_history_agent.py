@@ -7,11 +7,18 @@ test tags what it needs.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tests.unit.checkers.conftest import Repo
 from triage0.checkers.agents import history_agent
-from triage0.checkers.agents.history_agent import advisory_notes, changes_after, history_for
+from triage0.checkers.agents.history_agent import (
+    MAX_SYMBOL_FILES,
+    advisory_notes,
+    changes_after,
+    history_for,
+)
 from triage0.checkers.tools.git_tools import run_git
 from triage0.core.evidence import HistoryKind
 from triage0.core.models import BuildFlagClaim, BuildSystem, FileLineClaim, SymbolClaim
@@ -183,3 +190,36 @@ def test_history_for_gives_the_change_note_then_the_advisory_notes(versioned: Re
         HistoryKind.CHANGED_AFTER_VERSION,
         HistoryKind.COVERED_BY_ADVISORY,
     ]
+
+
+def _commit_all(repo: Path, message: str) -> str:
+    run_git(["add", "-A"], repo=repo)
+    run_git(
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+         "commit", "--quiet", "-m", message],
+        repo=repo,
+    )
+    return run_git(["rev-parse", "HEAD"], repo=repo).stdout.strip()
+
+
+@pytest.mark.parametrize(
+    "file_count, linked", [(MAX_SYMBOL_FILES, True), (MAX_SYMBOL_FILES + 1, False)]
+)
+def test_a_name_in_too_many_files_links_no_advisory(
+    tmp_path: Path, file_count: int, linked: bool
+) -> None:
+    # A name used everywhere (think of a macro) can't say which file a claim
+    # is about, so a fix to any one of those files must not link to it.
+    run_git(["init", "--quiet"], repo=tmp_path)
+    for index in range(file_count):
+        (tmp_path / f"f{index}.c").write_text("int common_name;\n")
+    run_git(["tag", "curl-1_0_0", _commit_all(tmp_path, "add")], repo=tmp_path)
+    (tmp_path / "f0.c").write_text("int common_name;\nint fixed;\n")
+    fix = _commit_all(tmp_path, "fix f0.c")
+
+    notes = advisory_notes(
+        _symbol("common_name"), repo=tmp_path, tag="curl-1_0_0", advisories=[_advisory(fix)]
+    )
+
+    assert notes is not None
+    assert len(notes) == (1 if linked else 0)
