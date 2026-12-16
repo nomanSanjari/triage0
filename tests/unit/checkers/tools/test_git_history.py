@@ -6,14 +6,18 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.checkers.conftest import Repo
+from tests.unit.checkers.conftest import Repo, _commit
 from triage0.checkers.tools import git_history
 from triage0.checkers.tools.git_history import (
     blame_lines,
+    changed_paths,
+    definition_files,
     last_change,
     line_history,
     parents,
+    path_changes_after,
     path_in_tree,
+    symbol_changes_after,
     symbol_in_tree,
     tree_hash,
 )
@@ -39,6 +43,50 @@ def test_last_change_stops_at_the_given_commit_and_knows_never_existed(repo: Rep
     assert last_change(repo.path, "new_name", repo.renamed) == repo.renamed
     assert last_change(repo.path, "never_existed") is None
     assert last_change(repo.path, "never_existed", repo.renamed) is None
+
+
+def test_symbol_changes_after_lists_released_commits_only(repo: Repo) -> None:
+    # Untagged history doesn't count as released.
+    assert symbol_changes_after(repo.path, repo.added, "old_name") == ()
+    run_git(["tag", "v1", repo.renamed], repo=repo.path)
+    assert symbol_changes_after(repo.path, repo.added, "old_name") == (repo.renamed,)
+    assert symbol_changes_after(repo.path, repo.renamed, "old_name") == ()  # nothing after
+    assert symbol_changes_after(repo.path, repo.added, "never_existed") == ()
+
+
+def test_path_changes_after_lists_released_commits_only(repo: Repo) -> None:
+    assert path_changes_after(repo.path, repo.added, "lib/a.c") == ()
+    run_git(["tag", "v1", repo.renamed], repo=repo.path)
+    assert path_changes_after(repo.path, repo.added, "lib/a.c") == (repo.renamed,)
+    assert path_changes_after(repo.path, repo.renamed, "lib/a.c") == ()
+    assert path_changes_after(repo.path, repo.added, "lib/missing.c") == ()
+
+
+def test_changed_paths_lists_the_files_a_commit_changed(repo: Repo) -> None:
+    assert changed_paths(repo.path, repo.added) == {"lib/a.c"}  # first commit too
+    assert changed_paths(repo.path, repo.renamed) == {"lib/a.c"}
+
+
+def test_definition_files_finds_where_a_name_is_defined_not_used(tmp_path: Path) -> None:
+    files = {
+        "lib/def.c": "static int\nhelper(int x)\n{\n  return x;\n}\nvoid api(void)\n{\n}\n",
+        "lib/one.c": "static int tiny(void) { return 0; }\n",
+        "lib/uses.c": "int api(void);\nvoid f(void)\n{\n  api();\n  helper(1);\n}\n",
+        "include/api.h": "void api(void);\nvoid api(int a,\n         int b);\n",
+        "lib/macro.h": "#define MAX_THING 10\n",
+        "docs/api.md": "api(void) is the api\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    run_git(["init", "--quiet"], repo=tmp_path)
+    commit = _commit(tmp_path, "add")
+
+    assert definition_files(tmp_path, commit, "api") == {"lib/def.c"}  # not uses, header, docs
+    assert definition_files(tmp_path, commit, "helper") == {"lib/def.c"}  # name on its own line
+    assert definition_files(tmp_path, commit, "tiny") == {"lib/one.c"}  # body on the line
+    assert definition_files(tmp_path, commit, "MAX_THING") == {"lib/macro.h"}
+    assert definition_files(tmp_path, commit, "ap") == frozenset()  # whole names only
 
 
 def test_path_in_tree_counts_files_only(repo: Repo) -> None:
@@ -89,6 +137,10 @@ def test_bad_symbol_never_reaches_git(no_git: None, symbol: str) -> None:
         symbol_in_tree(Path("."), SHA, symbol)
     with pytest.raises(ValueError, match="C identifier"):
         last_change(Path("."), symbol)
+    with pytest.raises(ValueError, match="C identifier"):
+        symbol_changes_after(Path("."), SHA, symbol)
+    with pytest.raises(ValueError, match="C identifier"):
+        definition_files(Path("."), SHA, symbol)
 
 
 @pytest.mark.parametrize("path", ["", "../x", "a/../b", "/etc/passwd", "-lib", "a\nb"])
@@ -99,6 +151,8 @@ def test_bad_path_never_reaches_git(no_git: None, path: str) -> None:
         line_history(Path("."), SHA, path, 1, 2)
     with pytest.raises(ValueError, match="safe repository path"):
         blame_lines(Path("."), SHA, path, 1, 2)
+    with pytest.raises(ValueError, match="safe repository path"):
+        path_changes_after(Path("."), SHA, path)
 
 
 @pytest.mark.parametrize("commit", ["HEAD", "--all", "main", "abc123", SHA.replace("0", "A")])
@@ -111,6 +165,14 @@ def test_anything_but_a_full_commit_id_never_reaches_git(no_git: None, commit: s
         path_in_tree(Path("."), commit, "a.c")
     with pytest.raises(ValueError, match="full commit id"):
         tree_hash(Path("."), commit)
+    with pytest.raises(ValueError, match="full commit id"):
+        symbol_changes_after(Path("."), commit, "x")
+    with pytest.raises(ValueError, match="full commit id"):
+        path_changes_after(Path("."), commit, "a.c")
+    with pytest.raises(ValueError, match="full commit id"):
+        changed_paths(Path("."), commit)
+    with pytest.raises(ValueError, match="full commit id"):
+        definition_files(Path("."), commit, "x")
 
 
 @pytest.mark.parametrize("start, end", [(0, 1), (5, 4), (1, 201)])

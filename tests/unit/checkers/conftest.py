@@ -31,7 +31,7 @@ def repo(tmp_path: Path) -> Repo:
     run_git(["init", "--quiet"], repo=tmp_path)
     source = tmp_path / "lib" / "a.c"
     source.parent.mkdir()
-    source.write_text("int old_name(void);\nint keep(void);\nint keep2(void);\n")
+    source.write_text("int old_name(void) { return 0; }\nint keep(void);\nint keep2(void);\n")
     added = _commit(tmp_path, "add old_name")
-    source.write_text("int new_name(void);\nint keep(void);\nint keep2(void);\n")
+    source.write_text("int new_name(void) { return 0; }\nint keep(void);\nint keep2(void);\n")
     return Repo(tmp_path, added, _commit(tmp_path, "rename old_name"))

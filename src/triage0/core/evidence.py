@@ -33,6 +33,8 @@ __all__ = [
     "DeterministicProof",
     "EvidenceResult",
     "EvidenceStatus",
+    "HistoryKind",
+    "HistoryNote",
     "MissingEvidence",
 ]
 
@@ -43,6 +45,7 @@ Argv = tuple[str, ...] | list[str]
 
 # Git tree object ids are either SHA-1 (40 hex) or SHA-256 (64 hex).
 _TREE_HASH_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}")
 
 
 class EvidenceStatus(StrEnum):
@@ -214,6 +217,57 @@ class DeterministicProof(_CommandRecord):
         )
 
 
+class HistoryKind(StrEnum):
+    """What the history checker found about the reported version."""
+
+    # Released commits after the reported version touched the claim's code.
+    CHANGED_AFTER_VERSION = "CHANGED_AFTER_VERSION"
+    # An advisory covers the reported version, and its fix commit changed a
+    # file the claim is about.
+    COVERED_BY_ADVISORY = "COVERED_BY_ADVISORY"
+
+
+class HistoryNote(EvidenceModel):
+    """Information from git history, attached to a claim's result.
+
+    It is context for the maintainer, never a verdict: "changed in a later
+    release" says nothing about whether the claim holds at the reported
+    version (rule 1). So it is valid on any status and never changes one.
+    Only validated commit ids and the git argv are kept, never commit
+    messages, which are free text written by anyone with commit access.
+    ``truncated`` means the search hit its cap, so older commits (the ones
+    closest to the reported version) may be missing. ``advisory_id`` names
+    the advisory on a ``COVERED_BY_ADVISORY`` note, and only there; it is a
+    CVE id, because advisory text comes from outside the project.
+    """
+
+    kind: HistoryKind
+    commits: tuple[str, ...] = Field(min_length=1)
+    argv: tuple[str, ...] = Field(min_length=1)
+    truncated: bool = False
+    advisory_id: str | None = None
+
+    @field_validator("commits")
+    @classmethod
+    def _full_commit_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        bad = [commit for commit in value if not _TREE_HASH_RE.fullmatch(commit)]
+        if bad:
+            raise ValueError(f"commits must be full hex commit ids: {bad!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _advisory_id_only_on_advisory_notes(self) -> "HistoryNote":
+        is_advisory = self.kind is HistoryKind.COVERED_BY_ADVISORY
+        if is_advisory != (self.advisory_id is not None):
+            raise ValueError(
+                "advisory_id is required on, and only on, "
+                f"{HistoryKind.COVERED_BY_ADVISORY.value}"
+            )
+        if self.advisory_id is not None and not _CVE_RE.fullmatch(self.advisory_id):
+            raise ValueError(f"advisory_id must be a CVE id: {self.advisory_id!r}")
+        return self
+
+
 def _incomplete_proof_modes(proof: DeterministicProof) -> tuple[str, ...]:
     """Return the reasons a proof cannot support a terminal verdict."""
 
@@ -233,13 +287,15 @@ class EvidenceResult(EvidenceModel):
     or ``truncated`` set cannot support a terminal verdict.  ``CANT_CHECK`` may
     carry a proof for diagnostics but is the only status permitted without one.
     ``missing`` marks a ``CANT_CHECK`` whose checker found nothing at this
-    version (see :class:`MissingEvidence`).
+    version (see :class:`MissingEvidence`). ``history`` is information only,
+    allowed on any status and never a reason for one (see :class:`HistoryNote`).
     """
 
     status: EvidenceStatus
     proof: DeterministicProof | None = None
     summary: str | None = None
     missing: MissingEvidence | None = None
+    history: tuple[HistoryNote, ...] = ()
 
     @model_validator(mode="after")
     def _missing_only_on_cant_check(self) -> "EvidenceResult":

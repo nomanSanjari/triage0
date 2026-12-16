@@ -26,13 +26,19 @@ from triage0.checkers.tools.git_tools import run_git
 
 __all__ = [
     "HISTORY_TIMEOUT_SECONDS",
+    "MAX_COMMITS",
     "MAX_RANGE_LINES",
     "blame_lines",
+    "changed_paths",
+    "changed_paths_argv",
+    "definition_files",
     "last_change",
     "last_change_argv",
     "line_history",
     "parents",
+    "path_changes_after",
     "path_in_tree",
+    "symbol_changes_after",
     "symbol_in_tree",
     "tree_hash",
 ]
@@ -132,6 +138,138 @@ def last_change(repo: Path, symbol: str, commit: str | None = None) -> str | Non
         timeout=HISTORY_TIMEOUT_SECONDS,
     ).stdout.strip()
     return output or None
+
+
+def symbol_changes_after_argv(symbol: str, commit: str) -> tuple[str, ...]:
+    """The git arguments ``symbol_changes_after`` runs (see ``last_change_argv``)."""
+
+    return (
+        "log",
+        f"-S{_check_symbol(symbol)}",
+        "--format=%H",
+        f"--max-count={MAX_COMMITS}",
+        "--tags",
+        "--not",
+        _check_commit(commit),
+    )
+
+
+def symbol_changes_after(repo: Path, commit: str, symbol: str) -> tuple[str, ...]:
+    """Released commits after ``commit`` that added or removed ``symbol``, newest first.
+
+    "Released" means reachable from a tag: the cache only refreshes tags after
+    its first clone, so ``HEAD`` can be stale, and a fix that shipped in a
+    later release is still reachable from that release's tag. ``commit`` must
+    be a full commit id (resolve the reported tag first), never a tag name.
+
+    An empty result means no released commit touched the name; it does not
+    mean the code never changed. Two limits a caller must not hide:
+    ``-S`` is a plain text match, so a hit says "this text changed here", not
+    "this was the fix"; and the ``MAX_COMMITS`` cap keeps the *newest*
+    commits, so the ones closest to the reported version can be dropped.
+    """
+
+    output = run_git(
+        list(symbol_changes_after_argv(symbol, commit)),
+        repo=repo,
+        timeout=HISTORY_TIMEOUT_SECONDS,
+    ).stdout
+    return tuple(output.split())
+
+
+def changed_paths_argv(commit: str) -> tuple[str, ...]:
+    """The git arguments ``changed_paths`` runs (see ``last_change_argv``)."""
+
+    # -z: names come back exactly as stored, not quoted for display.
+    return ("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root",
+            _check_commit(commit))
+
+
+def changed_paths(repo: Path, commit: str) -> frozenset[str]:
+    """The files ``commit`` changed, compared with its parent.
+
+    A merge commit gives nothing: git has no single parent to compare with.
+    """
+
+    output = run_git(list(changed_paths_argv(commit)), repo=repo).stdout
+    return frozenset(path for path in output.split("\0") if path)
+
+
+def definition_files(repo: Path, commit: str, symbol: str) -> frozenset[str]:
+    """The files that look like they define ``symbol`` at ``commit``.
+
+    A name used everywhere (a public function appears in docs, examples and
+    tests) says nothing about which file a claim is about; the file that
+    defines it does. This reads C layout, not C: a function definition is a
+    line in a ``.c`` file that starts at column 0 and contains ``symbol(``
+    with no ``;`` after it unless a ``{`` comes first (otherwise it is a
+    declaration), which also covers the style that puts the name on its own
+    line; a macro is ``#define symbol`` in a ``.c``
+    or ``.h`` file. Structs, typedefs and functions defined in headers are
+    not found. Good enough for a note, never for a verdict.
+    """
+
+    name = _check_symbol(symbol)  # only [A-Za-z0-9_], so safe inside a regex
+    # git's -E has no \b, so word boundaries are spelled out.
+    # After "name(": no ";" at all, or a "{" before the first one (a body on
+    # the same line). "int f(void);" is a declaration and fails both.
+    function = (
+        rf"^([A-Za-z_][^;]*[^A-Za-z0-9_;])?{name}[[:space:]]*\(([^;{{]*|[^;{{]*\{{.*)$"
+    )
+    macro = rf"^#[[:space:]]*define[[:space:]]+{name}([^A-Za-z0-9_]|$)"
+    return _grep_files(repo, commit, function, ("*.c",)) | _grep_files(
+        repo, commit, macro, ("*.c", "*.h")
+    )
+
+
+def _grep_files(
+    repo: Path, commit: str, pattern: str, globs: tuple[str, ...]
+) -> frozenset[str]:
+    checked = _check_commit(commit)
+    try:
+        output = run_git(
+            ["grep", "-l", "-z", "-E", "-e", pattern, checked, "--", *globs],
+            repo=repo,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:  # 1 means "no match"
+            raise
+        return frozenset()
+    prefix = f"{checked}:"
+    return frozenset(name.removeprefix(prefix) for name in output.split("\0") if name)
+
+
+def path_changes_after_argv(path: str, commit: str) -> tuple[str, ...]:
+    """The git arguments ``path_changes_after`` runs (see ``last_change_argv``)."""
+
+    return (
+        "log",
+        "--format=%H",
+        f"--max-count={MAX_COMMITS}",
+        "--tags",
+        "--not",
+        _check_commit(commit),
+        "--",
+        _check_path(path),
+    )
+
+
+def path_changes_after(repo: Path, commit: str, path: str) -> tuple[str, ...]:
+    """Released commits after ``commit`` that changed ``path``, newest first.
+
+    Same rules as ``symbol_changes_after``: released means reachable from a
+    tag, ``commit`` is a full id, empty means "nothing released touched this
+    path", and the ``MAX_COMMITS`` cap drops the oldest. Renames are not
+    followed (``--follow`` takes one path and is slow), so a file moved after
+    the reported version shows only the commit that moved it away.
+    """
+
+    output = run_git(
+        list(path_changes_after_argv(path, commit)),
+        repo=repo,
+        timeout=HISTORY_TIMEOUT_SECONDS,
+    ).stdout
+    return tuple(output.split())
 
 
 def path_in_tree(repo: Path, commit: str, path: str) -> bool:

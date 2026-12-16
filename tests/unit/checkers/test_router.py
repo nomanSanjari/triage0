@@ -7,7 +7,13 @@ from __future__ import annotations
 
 from tests.checker_stubs import StubChecker, StubSession
 from triage0.checkers.router import route
-from triage0.core.evidence import EvidenceResult, EvidenceStatus, MissingEvidence
+from triage0.core.evidence import (
+    EvidenceResult,
+    EvidenceStatus,
+    HistoryKind,
+    HistoryNote,
+    MissingEvidence,
+)
 from triage0.core.models import (
     AnyClaim,
     ClaimKind,
@@ -37,6 +43,18 @@ FILE_LINE = FileLineClaim(claim_id="c2", statement="s", path="a.c", line_start=1
 POC = PoCClaim(claim_id="c3", statement="s", steps=("run",), expected_outcome="crash")
 
 
+def no_history(claim: AnyClaim) -> tuple[HistoryNote, ...]:
+    return ()
+
+
+NOTE = HistoryNote(
+    kind=HistoryKind.COVERED_BY_ADVISORY,
+    commits=("b" * 40,),
+    argv=("git", "diff-tree"),
+    advisory_id="CVE-2099-0001",
+)
+
+
 class Investigator:
     """Records what it was handed and answers with a scripted result."""
 
@@ -57,7 +75,7 @@ def test_each_claim_goes_to_the_checker_that_supports_it() -> None:
     session = StubSession()
     plan = _plan(FILE_LINE, SYMBOL)
 
-    routed = route(plan, [symbol_checker, file_checker], session, Investigator())
+    routed = route(plan, [symbol_checker, file_checker], session, Investigator(), no_history)
 
     assert [c.claim_id for c in routed.claims] == ["c2", "c1"]  # order kept
     assert [c.result.summary for c in routed.claims if c.result] == [
@@ -75,7 +93,7 @@ def test_claim_the_skeptic_already_marked_is_not_checked_again() -> None:
     )
     checker = StubChecker(ClaimKind.SYMBOL)
 
-    routed = route(_plan(marked), [checker], StubSession(), Investigator())
+    routed = route(_plan(marked), [checker], StubSession(), Investigator(), no_history)
 
     assert routed.claims == (marked,)
     assert checker.seen == []
@@ -88,7 +106,7 @@ def test_unsupported_and_failing_claims_get_cant_check_and_the_rest_still_run() 
         StubChecker(ClaimKind.FILE_LINE, error=leaky),
     ]
 
-    routed = route(_plan(SYMBOL, FILE_LINE, POC), checkers, StubSession(), Investigator())
+    routed = route(_plan(SYMBOL, FILE_LINE, POC), checkers, StubSession(), Investigator(), no_history)
 
     symbol, file_line, poc = (c.result for c in routed.claims)
     assert symbol is not None and symbol.summary == "symbol checker ran"
@@ -108,7 +126,7 @@ def test_only_not_found_results_go_to_the_investigator() -> None:
     investigator = Investigator(result=final)
     checkers = [StubChecker(ClaimKind.SYMBOL, result=_not_found()), StubChecker(ClaimKind.FILE_LINE)]
 
-    routed = route(_plan(SYMBOL, FILE_LINE), checkers, StubSession(), investigator)
+    routed = route(_plan(SYMBOL, FILE_LINE), checkers, StubSession(), investigator, no_history)
 
     assert [call[0] for call in investigator.calls] == ["c1"]  # not the plain CANT_CHECK
     assert investigator.calls[0][1].summary == "checker: not found"
@@ -122,7 +140,11 @@ def test_investigator_failure_keeps_the_checkers_result_with_a_note() -> None:
     investigator = Investigator(error=RuntimeError("SECRET"))
 
     routed = route(
-        _plan(SYMBOL), [StubChecker(ClaimKind.SYMBOL, result=_not_found())], StubSession(), investigator
+        _plan(SYMBOL),
+        [StubChecker(ClaimKind.SYMBOL, result=_not_found())],
+        StubSession(),
+        investigator,
+        no_history,
     )
 
     [claim] = routed.claims
@@ -130,3 +152,41 @@ def test_investigator_failure_keeps_the_checkers_result_with_a_note() -> None:
     assert claim.result.status is EvidenceStatus.CANT_CHECK
     assert claim.result.missing is MissingEvidence.SYMBOL_ABSENT  # the checker's result stands
     assert claim.result.summary == "checker: not found; investigation failed: RuntimeError"
+
+
+def test_history_notes_are_attached_and_never_change_the_status() -> None:
+    marked = FILE_LINE.with_result(
+        EvidenceResult(status=EvidenceStatus.CANT_CHECK, summary="too vague to check: x")
+    )
+    asked: list[str] = []
+
+    def add_history(claim: AnyClaim) -> tuple[HistoryNote, ...]:
+        asked.append(claim.claim_id)
+        return (NOTE,)
+
+    routed = route(
+        _plan(SYMBOL, marked), [StubChecker(ClaimKind.SYMBOL)], StubSession(), Investigator(),
+        add_history,
+    )
+
+    symbol, skipped = routed.claims
+    assert symbol.result is not None
+    assert symbol.result.history == (NOTE,)
+    assert symbol.result.status is EvidenceStatus.CANT_CHECK  # an advisory is no verdict
+    assert symbol.result.proof is None
+    assert skipped == marked and asked == ["c1"]  # the skeptic's claim is left alone
+
+
+def test_history_failure_keeps_the_result_with_a_note() -> None:
+    def add_history(claim: AnyClaim) -> tuple[HistoryNote, ...]:
+        raise RuntimeError("SECRET")
+
+    routed = route(
+        _plan(SYMBOL), [StubChecker(ClaimKind.SYMBOL)], StubSession(), Investigator(), add_history
+    )
+
+    [claim] = routed.claims
+    assert claim.result is not None
+    assert claim.result.status is EvidenceStatus.CANT_CHECK
+    assert claim.result.history == ()
+    assert claim.result.summary == "symbol checker ran; history search failed: RuntimeError"
