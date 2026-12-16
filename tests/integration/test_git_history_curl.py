@@ -17,6 +17,7 @@ from triage0.checkers.tools.git_history import (
     last_change,
     line_history,
     parents,
+    path_changes_after,
     path_in_tree,
     symbol_changes_after,
     symbol_in_tree,
@@ -102,3 +103,17 @@ def test_symbol_changes_after_finds_the_rename_in_released_history(
     # A busy name fills the cap, so the oldest commits are dropped (documented limit).
     busy = symbol_changes_after(repo, commit_of("curl-8_13_0"), "curlx_dyn_add")
     assert len(busy) == MAX_COMMITS
+
+
+def test_path_changes_after_sees_the_file_moved_away_by_the_rename(
+    curl: tuple[RepoCache, str],
+) -> None:
+    repos, _ = curl
+    repo = repos.ensure_clone(URL)
+
+    def commit_of(tag: str) -> str:
+        return run_git(["rev-parse", f"{tag}^{{commit}}"], repo=repo).stdout.strip()
+
+    # Renames aren't followed, so the old path's history ends at the move.
+    assert RENAME_COMMIT in path_changes_after(repo, commit_of("curl-8_13_0"), "lib/dynbuf.c")
+    assert path_changes_after(repo, commit_of("curl-8_14_0"), "lib/dynbuf.c") == ()
