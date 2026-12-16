@@ -11,10 +11,11 @@ import pytest
 
 from tests.unit.checkers.conftest import Repo
 from triage0.checkers.agents import history_agent
-from triage0.checkers.agents.history_agent import changes_after
+from triage0.checkers.agents.history_agent import advisory_notes, changes_after
 from triage0.checkers.tools.git_tools import run_git
 from triage0.core.evidence import HistoryKind
 from triage0.core.models import BuildFlagClaim, BuildSystem, FileLineClaim, SymbolClaim
+from triage0.storage.indexers.osv_advisories import OsvVulnerability
 
 
 @pytest.fixture
@@ -80,3 +81,93 @@ def test_a_tag_not_in_the_repo_is_refused_before_history_is_searched(
 def test_a_symbol_git_may_not_see_is_refused(released: Repo) -> None:
     with pytest.raises(ValueError, match="C identifier"):
         changes_after(_symbol("a;b"), repo=released.path, tag="v1")
+
+
+# --- 3.2b: advisories ---------------------------------------------------------
+
+
+@pytest.fixture
+def versioned(repo: Repo) -> Repo:
+    """Release tags with versions: 1.0.0 is the reported one, 1.1.0 has the fix."""
+
+    run_git(["tag", "curl-1_0_0", repo.added], repo=repo.path)
+    run_git(["tag", "curl-1_1_0", repo.renamed], repo=repo.path)
+    return repo
+
+
+def _advisory(fix: str, *, introduced: str = "0.9.0", last: str = "1.0.0") -> OsvVulnerability:
+    """An advisory shaped like curl's vuln.json entries."""
+
+    return OsvVulnerability.model_validate(
+        {
+            "id": "CURL-CVE-2099-0001",
+            "aliases": ["CVE-2099-0001"],
+            "summary": "made-up flaw",
+            "database_specific": {"last_affected": last},
+            "affected": [
+                {"ranges": [
+                    {"type": "SEMVER", "events": [{"introduced": introduced}, {"fixed": "1.1.0"}]},
+                    {"type": "GIT", "repo": "https://github.com/curl/curl.git",
+                     "events": [{"introduced": "a" * 40}, {"fixed": fix}]},
+                ]}
+            ],
+        }
+    )
+
+
+def test_an_advisory_whose_fix_changed_the_symbols_file_is_noted(versioned: Repo) -> None:
+    notes = advisory_notes(
+        _symbol("old_name"), repo=versioned.path, tag="curl-1_0_0",
+        advisories=[_advisory(versioned.renamed)],
+    )
+
+    assert notes is not None and len(notes) == 1
+    (note,) = notes
+    assert note.kind is HistoryKind.COVERED_BY_ADVISORY
+    assert note.advisory_id == "CVE-2099-0001"
+    assert note.commits == (versioned.renamed,)
+    assert note.argv[:2] == ("git", "diff-tree") and note.argv[-1] == versioned.renamed
+
+
+def test_the_affected_range_ends_at_last_affected_not_at_a_fixed_version(
+    versioned: Repo,
+) -> None:
+    # 1.0.0 is below the "fixed" 1.1.0 but after last_affected: not covered.
+    advisory = _advisory(versioned.renamed, last="0.9.5")
+    notes = advisory_notes(
+        _symbol("old_name"), repo=versioned.path, tag="curl-1_0_0", advisories=[advisory]
+    )
+    assert notes == ()
+    # And before the first introduced version: not covered either.
+    advisory = _advisory(versioned.renamed, introduced="1.0.1", last="1.2.0")
+    notes = advisory_notes(
+        _symbol("old_name"), repo=versioned.path, tag="curl-1_0_0", advisories=[advisory]
+    )
+    assert notes == ()
+
+
+def test_a_fix_in_another_file_or_not_in_the_repo_links_nothing(versioned: Repo) -> None:
+    claim = FileLineClaim(claim_id="c1", statement="bug", path="lib/other.c", line_start=1)
+    assert advisory_notes(
+        claim, repo=versioned.path, tag="curl-1_0_0", advisories=[_advisory(versioned.renamed)]
+    ) == ()
+    assert advisory_notes(
+        _symbol("old_name"), repo=versioned.path, tag="curl-1_0_0",
+        advisories=[_advisory("1" * 40)],
+    ) == ()
+
+
+def test_a_tag_without_a_version_is_cant_tell_not_unaffected(versioned: Repo) -> None:
+    run_git(["tag", "snapshot", versioned.added], repo=versioned.path)
+    assert advisory_notes(
+        _symbol("old_name"), repo=versioned.path, tag="snapshot",
+        advisories=[_advisory(versioned.renamed)],
+    ) is None
+
+
+def test_advisories_refuse_a_tag_not_in_the_repo(versioned: Repo) -> None:
+    with pytest.raises(ValueError, match="not a tag of this repository"):
+        advisory_notes(
+            _symbol("old_name"), repo=versioned.path, tag="curl-9_9_9",
+            advisories=[_advisory(versioned.renamed)],
+        )
