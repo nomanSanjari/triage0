@@ -11,7 +11,7 @@ import pytest
 
 from tests.unit.checkers.conftest import Repo
 from triage0.checkers.agents import history_agent
-from triage0.checkers.agents.history_agent import advisory_notes, changes_after
+from triage0.checkers.agents.history_agent import advisory_notes, changes_after, history_for
 from triage0.checkers.tools.git_tools import run_git
 from triage0.core.evidence import HistoryKind
 from triage0.core.models import BuildFlagClaim, BuildSystem, FileLineClaim, SymbolClaim
@@ -171,3 +171,15 @@ def test_advisories_refuse_a_tag_not_in_the_repo(versioned: Repo) -> None:
             _symbol("old_name"), repo=versioned.path, tag="curl-9_9_9",
             advisories=[_advisory(versioned.renamed)],
         )
+
+
+def test_history_for_gives_the_change_note_then_the_advisory_notes(versioned: Repo) -> None:
+    notes = history_for(
+        _symbol("old_name"), repo=versioned.path, tag="curl-1_0_0",
+        advisories=[_advisory(versioned.renamed)],
+    )
+
+    assert [note.kind for note in notes] == [
+        HistoryKind.CHANGED_AFTER_VERSION,
+        HistoryKind.COVERED_BY_ADVISORY,
+    ]

@@ -16,6 +16,7 @@ import pytest
 from tests.checker_stubs import StubChecker, StubSession
 from tests.golden_fixtures import load_all
 from triage0.checkers.agents.code_agent import investigate
+from triage0.checkers.agents.history_agent import history_for
 from triage0.checkers.router import route
 from triage0.checkers.tools.git_tools import run_git
 from triage0.core.evidence import EvidenceResult, EvidenceStatus, MissingEvidence
@@ -34,7 +35,7 @@ def test_renamed_symbol_is_rescued_and_made_up_symbol_contradicted_with_proof(
     repos: RepoCache,
 ) -> None:
     repo = repos.ensure_clone(CASE.repo_url)
-    assert CASE.commit is not None
+    assert CASE.commit is not None and CASE.tag is not None
     plan = VerificationPlan(
         plan_id="golden",
         report_id=CASE.report.report_id,
@@ -53,6 +54,8 @@ def test_renamed_symbol_is_rescued_and_made_up_symbol_contradicted_with_proof(
         [finds_nothing],
         StubSession(),
         partial(investigate, repo=repo, commit=CASE.commit),
+        # The real history search too: its notes must not move any label.
+        partial(history_for, repo=repo, tag=CASE.tag, advisories=()),
     )
 
     results = {claim.claim_id: claim.result for claim in routed.claims}

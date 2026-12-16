@@ -288,14 +288,14 @@ class EvidenceResult(EvidenceModel):
     carry a proof for diagnostics but is the only status permitted without one.
     ``missing`` marks a ``CANT_CHECK`` whose checker found nothing at this
     version (see :class:`MissingEvidence`). ``history`` is information only,
-    allowed on any status (see :class:`HistoryNote`).
+    allowed on any status and never a reason for one (see :class:`HistoryNote`).
     """
 
     status: EvidenceStatus
     proof: DeterministicProof | None = None
     summary: str | None = None
     missing: MissingEvidence | None = None
-    history: HistoryNote | None = None
+    history: tuple[HistoryNote, ...] = ()
 
     @model_validator(mode="after")
     def _missing_only_on_cant_check(self) -> "EvidenceResult":

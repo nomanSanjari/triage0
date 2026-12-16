@@ -18,7 +18,7 @@ it must be one of the repository's own tags before git sees it (rule 2).
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from triage0.checkers.tools.git_history import (
@@ -42,11 +42,27 @@ from triage0.storage.indexers.osv_advisories import (
     semver_ranges,
 )
 
-__all__ = ["MAX_SYMBOL_FILES", "advisory_notes", "changes_after"]
+__all__ = ["MAX_SYMBOL_FILES", "advisory_notes", "changes_after", "history_for"]
 
 # A name found in more files than this is too common to say which file a
 # claim is about (think of a macro used everywhere), so it links nothing.
 MAX_SYMBOL_FILES = 5
+
+
+def history_for(
+    claim: AnyClaim, *, repo: Path, tag: str, advisories: Sequence[OsvVulnerability]
+) -> tuple[HistoryNote, ...]:
+    """Every history note for ``claim``: what changed after ``tag``, then advisories.
+
+    The router's ``add_history`` (bind ``repo``, ``tag`` and ``advisories``
+    with ``functools.partial``). An advisory "can't tell" adds no note: there
+    is nothing to show, and no note never means "not affected". Errors
+    propagate; the router keeps the result and says the search failed.
+    """
+
+    changed = changes_after(claim, repo=repo, tag=tag)
+    covered = advisory_notes(claim, repo=repo, tag=tag, advisories=advisories)
+    return ((changed,) if changed else ()) + (covered or ())
 
 
 def changes_after(claim: AnyClaim, *, repo: Path, tag: str) -> HistoryNote | None:
