@@ -33,6 +33,8 @@ __all__ = [
     "DeterministicProof",
     "EvidenceResult",
     "EvidenceStatus",
+    "HistoryKind",
+    "HistoryNote",
     "MissingEvidence",
 ]
 
@@ -214,6 +216,39 @@ class DeterministicProof(_CommandRecord):
         )
 
 
+class HistoryKind(StrEnum):
+    """What the history checker found about the reported version."""
+
+    # Released commits after the reported version touched the claim's code.
+    CHANGED_AFTER_VERSION = "CHANGED_AFTER_VERSION"
+
+
+class HistoryNote(EvidenceModel):
+    """Information from git history, attached to a claim's result.
+
+    It is context for the maintainer, never a verdict: "changed in a later
+    release" says nothing about whether the claim holds at the reported
+    version (rule 1). So it is valid on any status and never changes one.
+    Only validated commit ids and the git argv are kept, never commit
+    messages, which are free text written by anyone with commit access.
+    ``truncated`` means the search hit its cap, so older commits (the ones
+    closest to the reported version) may be missing.
+    """
+
+    kind: HistoryKind
+    commits: tuple[str, ...] = Field(min_length=1)
+    argv: tuple[str, ...] = Field(min_length=1)
+    truncated: bool = False
+
+    @field_validator("commits")
+    @classmethod
+    def _full_commit_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        bad = [commit for commit in value if not _TREE_HASH_RE.fullmatch(commit)]
+        if bad:
+            raise ValueError(f"commits must be full hex commit ids: {bad!r}")
+        return value
+
+
 def _incomplete_proof_modes(proof: DeterministicProof) -> tuple[str, ...]:
     """Return the reasons a proof cannot support a terminal verdict."""
 
@@ -233,13 +268,15 @@ class EvidenceResult(EvidenceModel):
     or ``truncated`` set cannot support a terminal verdict.  ``CANT_CHECK`` may
     carry a proof for diagnostics but is the only status permitted without one.
     ``missing`` marks a ``CANT_CHECK`` whose checker found nothing at this
-    version (see :class:`MissingEvidence`).
+    version (see :class:`MissingEvidence`). ``history`` is information only,
+    allowed on any status (see :class:`HistoryNote`).
     """
 
     status: EvidenceStatus
     proof: DeterministicProof | None = None
     summary: str | None = None
     missing: MissingEvidence | None = None
+    history: HistoryNote | None = None
 
     @model_validator(mode="after")
     def _missing_only_on_cant_check(self) -> "EvidenceResult":

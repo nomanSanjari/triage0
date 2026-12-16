@@ -13,6 +13,8 @@ from triage0.core.evidence import (
     DeterministicProof,
     EvidenceResult,
     EvidenceStatus,
+    HistoryKind,
+    HistoryNote,
     MissingEvidence,
 )
 
@@ -316,3 +318,16 @@ def test_models_are_frozen() -> None:
 def test_extra_fields_are_rejected() -> None:
     with pytest.raises(ValidationError):
         make_proof(unexpected="field")
+
+
+@pytest.mark.parametrize(
+    "commit", ["a" * 39, "A" * 40, "v8.13.0", "fix the overflow (see a.c)"]
+)
+def test_history_note_keeps_only_full_commit_ids(commit: str) -> None:
+    # Commit messages are free text by anyone with commit access; never stored.
+    with pytest.raises(ValidationError, match="full hex commit ids"):
+        HistoryNote(
+            kind=HistoryKind.CHANGED_AFTER_VERSION,
+            commits=("b" * 40, commit),
+            argv=("git", "log"),
+        )
