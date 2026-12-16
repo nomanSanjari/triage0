@@ -208,13 +208,13 @@ def _commit_all(repo: Path, message: str) -> str:
 def test_a_name_in_too_many_files_links_no_advisory(
     tmp_path: Path, file_count: int, linked: bool
 ) -> None:
-    # A name used everywhere (think of a macro) can't say which file a claim
-    # is about, so a fix to any one of those files must not link to it.
+    # A name defined in many files (a static helper each file has its own copy
+    # of) can't say which file a claim is about, so a fix to one must not link.
     run_git(["init", "--quiet"], repo=tmp_path)
     for index in range(file_count):
-        (tmp_path / f"f{index}.c").write_text("int common_name;\n")
+        (tmp_path / f"f{index}.c").write_text("static int common_name(void) { return 0; }\n")
     run_git(["tag", "curl-1_0_0", _commit_all(tmp_path, "add")], repo=tmp_path)
-    (tmp_path / "f0.c").write_text("int common_name;\nint fixed;\n")
+    (tmp_path / "f0.c").write_text("static int common_name(void) { return 1; }\n")
     fix = _commit_all(tmp_path, "fix f0.c")
 
     notes = advisory_notes(

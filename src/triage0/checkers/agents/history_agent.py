@@ -7,9 +7,10 @@ information only. "Changed later" never makes a claim false at the reported
 version (rule 1), so the result is a :class:`HistoryNote`, not a verdict.
 
 It also finds published advisories (3.2b) that cover the reported version
-and whose fix commit changed a file the claim is about. The link is by file,
-not by name: a fix usually edits the inside of a function without adding or
-removing its name, which a name search (``git log -S``) can't see.
+and whose fix commit changed a file the claim is about: for a symbol, the
+file that defines it. The link is by file, not by name: a fix usually edits
+the inside of a function without adding or removing its name, which a name
+search (``git log -S``) can't see.
 
 Plain deterministic code, no LLM. The reported tag comes from report text, so
 it must be one of the repository's own tags before git sees it (rule 2).
@@ -25,7 +26,7 @@ from triage0.checkers.tools.git_history import (
     MAX_COMMITS,
     changed_paths,
     changed_paths_argv,
-    files_with_symbol,
+    definition_files,
     path_changes_after,
     path_changes_after_argv,
     symbol_changes_after,
@@ -44,8 +45,8 @@ from triage0.storage.indexers.osv_advisories import (
 
 __all__ = ["MAX_SYMBOL_FILES", "advisory_notes", "changes_after", "history_for"]
 
-# A name found in more files than this is too common to say which file a
-# claim is about (think of a macro used everywhere), so it links nothing.
+# A name defined in more files than this (say, a static helper every file
+# has its own copy of) can't say which file a claim is about: it links nothing.
 MAX_SYMBOL_FILES = 5
 
 
@@ -155,7 +156,7 @@ def _claim_files(claim: AnyClaim, repo: Path, commit: str) -> frozenset[str]:
     if isinstance(claim, FileLineClaim):
         return frozenset({claim.path})
     if isinstance(claim, SymbolClaim):
-        files = files_with_symbol(repo, commit, claim.symbol)
+        files = definition_files(repo, commit, claim.symbol)
         return files if len(files) <= MAX_SYMBOL_FILES else frozenset()
     return frozenset()
 

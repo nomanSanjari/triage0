@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.checkers.conftest import Repo
+from tests.unit.checkers.conftest import Repo, _commit
 from triage0.checkers.tools import git_history
 from triage0.checkers.tools.git_history import (
     blame_lines,
     changed_paths,
-    files_with_symbol,
+    definition_files,
     last_change,
     line_history,
     parents,
@@ -67,10 +67,26 @@ def test_changed_paths_lists_the_files_a_commit_changed(repo: Repo) -> None:
     assert changed_paths(repo.path, repo.renamed) == {"lib/a.c"}
 
 
-def test_files_with_symbol_finds_whole_words_at_the_commit(repo: Repo) -> None:
-    assert files_with_symbol(repo.path, repo.renamed, "new_name") == {"lib/a.c"}
-    assert files_with_symbol(repo.path, repo.renamed, "old_name") == frozenset()
-    assert files_with_symbol(repo.path, repo.renamed, "new") == frozenset()
+def test_definition_files_finds_where_a_name_is_defined_not_used(tmp_path: Path) -> None:
+    files = {
+        "lib/def.c": "static int\nhelper(int x)\n{\n  return x;\n}\nvoid api(void)\n{\n}\n",
+        "lib/one.c": "static int tiny(void) { return 0; }\n",
+        "lib/uses.c": "int api(void);\nvoid f(void)\n{\n  api();\n  helper(1);\n}\n",
+        "include/api.h": "void api(void);\nvoid api(int a,\n         int b);\n",
+        "lib/macro.h": "#define MAX_THING 10\n",
+        "docs/api.md": "api(void) is the api\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    run_git(["init", "--quiet"], repo=tmp_path)
+    commit = _commit(tmp_path, "add")
+
+    assert definition_files(tmp_path, commit, "api") == {"lib/def.c"}  # not uses, header, docs
+    assert definition_files(tmp_path, commit, "helper") == {"lib/def.c"}  # name on its own line
+    assert definition_files(tmp_path, commit, "tiny") == {"lib/one.c"}  # body on the line
+    assert definition_files(tmp_path, commit, "MAX_THING") == {"lib/macro.h"}
+    assert definition_files(tmp_path, commit, "ap") == frozenset()  # whole names only
 
 
 def test_path_in_tree_counts_files_only(repo: Repo) -> None:
@@ -124,7 +140,7 @@ def test_bad_symbol_never_reaches_git(no_git: None, symbol: str) -> None:
     with pytest.raises(ValueError, match="C identifier"):
         symbol_changes_after(Path("."), SHA, symbol)
     with pytest.raises(ValueError, match="C identifier"):
-        files_with_symbol(Path("."), SHA, symbol)
+        definition_files(Path("."), SHA, symbol)
 
 
 @pytest.mark.parametrize("path", ["", "../x", "a/../b", "/etc/passwd", "-lib", "a\nb"])
@@ -156,7 +172,7 @@ def test_anything_but_a_full_commit_id_never_reaches_git(no_git: None, commit: s
     with pytest.raises(ValueError, match="full commit id"):
         changed_paths(Path("."), commit)
     with pytest.raises(ValueError, match="full commit id"):
-        files_with_symbol(Path("."), commit, "x")
+        definition_files(Path("."), commit, "x")
 
 
 @pytest.mark.parametrize("start, end", [(0, 1), (5, 4), (1, 201)])

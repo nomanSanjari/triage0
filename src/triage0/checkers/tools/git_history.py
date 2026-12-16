@@ -31,7 +31,7 @@ __all__ = [
     "blame_lines",
     "changed_paths",
     "changed_paths_argv",
-    "files_with_symbol",
+    "definition_files",
     "last_change",
     "last_change_argv",
     "line_history",
@@ -195,20 +195,46 @@ def changed_paths(repo: Path, commit: str) -> frozenset[str]:
     return frozenset(path for path in output.split("\0") if path)
 
 
-def files_with_symbol(repo: Path, commit: str, symbol: str) -> frozenset[str]:
-    """The files where ``symbol`` appears, as a whole word, at ``commit``."""
+def definition_files(repo: Path, commit: str, symbol: str) -> frozenset[str]:
+    """The files that look like they define ``symbol`` at ``commit``.
 
+    A name used everywhere (a public function appears in docs, examples and
+    tests) says nothing about which file a claim is about; the file that
+    defines it does. This reads C layout, not C: a function definition is a
+    line in a ``.c`` file that starts at column 0 and contains ``symbol(``
+    with no ``;`` after it unless a ``{`` comes first (otherwise it is a
+    declaration), which also covers the style that puts the name on its own
+    line; a macro is ``#define symbol`` in a ``.c``
+    or ``.h`` file. Structs, typedefs and functions defined in headers are
+    not found. Good enough for a note, never for a verdict.
+    """
+
+    name = _check_symbol(symbol)  # only [A-Za-z0-9_], so safe inside a regex
+    # git's -E has no \b, so word boundaries are spelled out.
+    # After "name(": no ";" at all, or a "{" before the first one (a body on
+    # the same line). "int f(void);" is a declaration and fails both.
+    function = (
+        rf"^([A-Za-z_][^;]*[^A-Za-z0-9_;])?{name}[[:space:]]*\(([^;{{]*|[^;{{]*\{{.*)$"
+    )
+    macro = rf"^#[[:space:]]*define[[:space:]]+{name}([^A-Za-z0-9_]|$)"
+    return _grep_files(repo, commit, function, ("*.c",)) | _grep_files(
+        repo, commit, macro, ("*.c", "*.h")
+    )
+
+
+def _grep_files(
+    repo: Path, commit: str, pattern: str, globs: tuple[str, ...]
+) -> frozenset[str]:
     checked = _check_commit(commit)
     try:
         output = run_git(
-            ["grep", "-l", "-z", "-w", "-F", "-e", _check_symbol(symbol), checked],
+            ["grep", "-l", "-z", "-E", "-e", pattern, checked, "--", *globs],
             repo=repo,
         ).stdout
     except subprocess.CalledProcessError as error:
         if error.returncode != 1:  # 1 means "no match"
             raise
         return frozenset()
-    # Searching a commit prefixes every name with "<commit>:".
     prefix = f"{checked}:"
     return frozenset(name.removeprefix(prefix) for name in output.split("\0") if name)
 
