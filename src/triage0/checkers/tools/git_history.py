@@ -29,6 +29,9 @@ __all__ = [
     "MAX_COMMITS",
     "MAX_RANGE_LINES",
     "blame_lines",
+    "changed_paths",
+    "changed_paths_argv",
+    "files_with_symbol",
     "last_change",
     "last_change_argv",
     "line_history",
@@ -172,6 +175,42 @@ def symbol_changes_after(repo: Path, commit: str, symbol: str) -> tuple[str, ...
         timeout=HISTORY_TIMEOUT_SECONDS,
     ).stdout
     return tuple(output.split())
+
+
+def changed_paths_argv(commit: str) -> tuple[str, ...]:
+    """The git arguments ``changed_paths`` runs (see ``last_change_argv``)."""
+
+    # -z: names come back exactly as stored, not quoted for display.
+    return ("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root",
+            _check_commit(commit))
+
+
+def changed_paths(repo: Path, commit: str) -> frozenset[str]:
+    """The files ``commit`` changed, compared with its parent.
+
+    A merge commit gives nothing: git has no single parent to compare with.
+    """
+
+    output = run_git(list(changed_paths_argv(commit)), repo=repo).stdout
+    return frozenset(path for path in output.split("\0") if path)
+
+
+def files_with_symbol(repo: Path, commit: str, symbol: str) -> frozenset[str]:
+    """The files where ``symbol`` appears, as a whole word, at ``commit``."""
+
+    checked = _check_commit(commit)
+    try:
+        output = run_git(
+            ["grep", "-l", "-z", "-w", "-F", "-e", _check_symbol(symbol), checked],
+            repo=repo,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:  # 1 means "no match"
+            raise
+        return frozenset()
+    # Searching a commit prefixes every name with "<commit>:".
+    prefix = f"{checked}:"
+    return frozenset(name.removeprefix(prefix) for name in output.split("\0") if name)
 
 
 def path_changes_after_argv(path: str, commit: str) -> tuple[str, ...]:
